@@ -17,6 +17,8 @@ export const config = {
   trustProxy: Number(env.TRUST_PROXY) || 0,
   uploadDir: path.resolve(ROOT, env.UPLOAD_DIR || 'uploads'),
   seedPassword: env.SEED_PASSWORD || 'Fleet@12345',
+  // Loads the demo data (one user per role) into an empty database on start, even in production. For demo deployments only.
+  demoData: env.DEMO_DATA === 'true',
   smtpUrl: env.SMTP_URL || '',
   mailFrom: env.MAIL_FROM || 'FleetFlow <no-reply@example.com>',
 };

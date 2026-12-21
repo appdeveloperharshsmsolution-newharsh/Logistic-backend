@@ -2,6 +2,7 @@ import { app } from './app.js';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { startJobs } from './jobs.js';
+import { seed } from '../scripts/seed.js';
 
 try {
   await pool.query('SELECT 1 FROM settings LIMIT 1');
@@ -10,6 +11,8 @@ try {
   console.error(hint ?? `Cannot reach PostgreSQL: ${e.message || e.code}`);
   process.exit(1);
 }
+
+if (config.demoData && (await seed())) console.log('Demo data loaded (DEMO_DATA=true)');
 
 const jobs = startJobs();
 const server = app.listen(config.port, (err) => {

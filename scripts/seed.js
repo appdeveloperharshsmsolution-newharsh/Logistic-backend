@@ -96,7 +96,7 @@ const users = table('name email phone role status designation',
   ['Rohit Verma', 'rohit@fleetflow.in', '+91 98200 00002', 'Fleet Manager', 'Active', null],
   ['Priya Nair', 'priya@fleetflow.in', '+91 98200 00003', 'Dispatcher', 'Active', null],
   ['Sanjay Gupta', 'sanjay@fleetflow.in', '+91 98200 00004', 'Accountant', 'Active', null],
-  ['Neha Kulkarni', 'neha@fleetflow.in', '+91 98200 00005', 'Viewer', 'Inactive', null]);
+  ['Neha Kulkarni', 'neha@fleetflow.in', '+91 98200 00005', 'Viewer', 'Active', null]);
 
 const company = {
   name: 'FleetFlow Logistics Pvt. Ltd.', brand: 'FleetFlow', gstin: '27AABCF1234M1Z2', pan: 'AABCF1234M', cin: 'U60231PN2018PTC123456', type: 'Transport & Logistics',
@@ -135,7 +135,7 @@ export const seed = () => tx(async (c) => {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    if (config.production) throw new Error('Demo data is not for production. Use: npm run create-admin');
+    if (config.production && !config.demoData) throw new Error('Demo data is not for production. Use: npm run create-admin, or set DEMO_DATA=true for a demo deployment');
     console.log((await seed())
       ? `Demo data loaded. Sign in as anita@fleetflow.in with the SEED_PASSWORD from .env`
       : 'The database already has data, nothing was changed');
