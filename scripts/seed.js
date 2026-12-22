@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import bcrypt from 'bcryptjs';
 import { config } from '../src/config.js';
 import { insert, pool, tx } from '../src/db.js';
+import { seedApp } from './seed-app.js';
 
 // Each table: column names, then one array per row.
 const table = (cols, ...data) => data.map((r) => Object.fromEntries(cols.split(' ').map((c, i) => [c, r[i]])));
@@ -139,6 +140,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     console.log((await seed())
       ? `Demo data loaded. Sign in as anita@fleetflow.in with the SEED_PASSWORD from .env`
       : 'The database already has data, nothing was changed');
+    if (await seedApp()) console.log('Mobile app demo data loaded. Log in with OTP 1234 as 9876543210 (customer) or 9820011223 (driver)');
   } catch (e) {
     console.error('Seeding failed:', e.detail ?? e.message);
     process.exitCode = 1;

@@ -68,6 +68,7 @@ test('signing in and permissions', async () => {
   await fails(401, null, 'GET', '/vehicles');
   await fails(401, 'nonsense', 'GET', '/vehicles');
   await fails(401, null, 'POST', '/auth/login', { email: 'anita@fleetflow.in', password: 'wrong' });
+  await ok(admin, 'PATCH', '/users/US-5', { status: 'Inactive' });
   await fails(403, null, 'POST', '/auth/login', { email: 'neha@fleetflow.in', password: 'Fleet@12345' }); // inactive
   await ok(dispatcher, 'GET', '/vehicles');
   await fails(403, dispatcher, 'POST', '/vehicles', {});
@@ -310,4 +311,140 @@ test('documents', async () => {
   await fails(404, admin, 'POST', '/documents', form('application/pdf', '%PDF-1.4', 'VH-0'));
   await ok(admin, 'DELETE', `/documents/${doc.id}`);
   assert.equal(fs.readdirSync(uploads).length, 0);
+});
+
+test('mobile app: customers book, drivers deliver, admins manage', async () => {
+  const appCall = (token, method, url_, body) => call(token, method, `/app${url_}`, body);
+  const appOk = async (...a) => {
+    const r = await appCall(...a);
+    assert.ok(r.status < 300, `${a[1]} /app${a[2]} → ${r.status} ${JSON.stringify(r.body)}`);
+    return r.body;
+  };
+  const appFails = async (status, ...a) => {
+    const r = await appCall(...a);
+    assert.equal(r.status, status, `${a[1]} /app${a[2]} → ${r.status} ${JSON.stringify(r.body)}`);
+    return r.body;
+  };
+  const signIn = async (phone, role) => {
+    const sent = await appOk(null, 'POST', '/auth/otp', { phone, role });
+    assert.equal(sent.demoCode, '1234'); // fixed code outside production
+    await appFails(400, null, 'POST', '/auth/verify', { phone, role, code: '9999' });
+    return (await appOk(null, 'POST', '/auth/verify', { phone, role, code: '1234' })).token;
+  };
+
+  await appFails(401, null, 'GET', '/me');
+  await appFails(404, null, 'POST', '/auth/otp', { phone: '9000000001', role: 'driver' }); // not a fleet driver
+  await appFails(400, null, 'POST', '/auth/otp', { phone: '123', role: 'customer' });
+
+  const cust = await signIn('+91 90000 00002', 'customer'); // new number: account is created
+  const me = await appOk(cust, 'GET', '/me');
+  assert.equal(me.role, 'customer');
+  assert.equal(me.user.phone, '+91 90000 00002');
+  await appOk(cust, 'PUT', '/me', { name: 'Test Customer', email: 'test@example.com', company: 'Acme' });
+  await appOk(cust, 'PUT', '/me/preferences', { sms: true });
+  assert.equal((await appOk(cust, 'GET', '/me')).user.preferences.sms, true);
+
+  const addr = await appOk(cust, 'POST', '/addresses', { label: 'Home', address: '1 Main Road', city: 'Pune' });
+  assert.equal((await appOk(cust, 'GET', '/addresses')).data.length, 1);
+  await appOk(cust, 'DELETE', `/addresses/${addr.id}`);
+
+  const booking = {
+    from: { name: 'Sender', phone: '9000000002', address: 'A Road', city: 'Pune' },
+    to: { name: 'Receiver', phone: '9000000003', address: 'B Road', city: 'Pune' },
+    packageType: 'Parcel', weight: 2, vehicle: 'Bike', express: true, payment: 'Wallet', promo: 'FAST20',
+  };
+  await appFails(409, cust, 'POST', '/shipments', booking); // empty wallet
+  await appFails(400, cust, 'POST', '/shipments', { ...booking, weight: 50 }); // too heavy for a bike
+  await appFails(400, cust, 'POST', '/shipments', { ...booking, promo: 'NOPE' });
+  await appFails(501, cust, 'POST', '/wallet/top-up', { amount: 1000 }); // demo mode only
+  await pool.query(`UPDATE customers SET wallet = 1000 WHERE phone = '9000000002'`);
+  const order = await appOk(cust, 'POST', '/shipments', booking);
+  assert.equal(order.status, 'Pending');
+  assert.ok(order.discount > 0 && order.price > 0);
+  assert.equal(order.history[0].note, 'Order placed');
+  assert.equal((await appOk(cust, 'GET', '/wallet')).balance, 1000 - order.price);
+  assert.ok((await appOk(cust, 'GET', '/notifications')).data.some((n) => n.title === 'Booking confirmed'));
+  await appFails(403, cust, 'POST', `/shipments/${order.id}/advance`); // demo mode only
+
+  // DR-201 Rajesh Kumar, +91 98200 11223 in the fleet data
+  const drv = await signIn('9820011223', 'driver');
+  assert.equal((await appOk(drv, 'GET', '/me')).driver.id, 'DR-201');
+  await appFails(403, drv, 'GET', '/shipments');
+  await appFails(403, cust, 'GET', '/jobs');
+  assert.ok((await appOk(drv, 'GET', '/jobs')).data.some((j) => j.id === order.id && j.status === 'Available'));
+  await appFails(409, drv, 'POST', `/jobs/${order.id}/accept`); // offline
+  await appOk(drv, 'PUT', '/me/online', { online: true });
+  assert.equal((await appOk(drv, 'POST', `/jobs/${order.id}/accept`)).status, 'Accepted');
+  assert.equal((await appOk(cust, 'GET', `/shipments/${order.id}`)).driver.name, 'Rajesh Kumar');
+  await appFails(409, drv, 'POST', `/jobs/${order.id}/deliver`, { otp: '1234' }); // not picked up yet
+  assert.equal((await appOk(drv, 'POST', `/jobs/${order.id}/pickup`)).status, 'Picked Up');
+
+  await appOk(cust, 'POST', `/shipments/${order.id}/messages`, { text: 'Call me please' });
+  const chat = await appOk(drv, 'GET', `/shipments/${order.id}/messages`);
+  assert.equal(chat.data[0].sender, 'customer');
+  await appOk(drv, 'POST', `/shipments/${order.id}/messages`, { text: 'On my way' });
+  assert.equal((await appOk(cust, 'GET', `/shipments/${order.id}/messages?after=${chat.data[0].id}`)).data.length, 1);
+
+  await appFails(400, drv, 'POST', `/jobs/${order.id}/deliver`, { otp: '0000' });
+  assert.equal((await appOk(drv, 'POST', `/jobs/${order.id}/deliver`, { otp: '1234' })).status, 'Delivered');
+  const done = await appOk(cust, 'GET', `/shipments/${order.id}`);
+  assert.deepEqual(done.history.map((h) => h.status), ['Pending', 'Picked Up', 'In Transit', 'Out for Delivery', 'Delivered']);
+  assert.equal(done.deliveryOtp, null);
+  await appFails(409, cust, 'POST', `/shipments/${order.id}/cancel`);
+  await appOk(cust, 'POST', `/shipments/${order.id}/rate`, { stars: 4 });
+  await appFails(409, cust, 'POST', `/shipments/${order.id}/rate`, { stars: 5 });
+
+  const earned = await appOk(drv, 'GET', '/earnings');
+  assert.equal(earned.earnings.today, earned.trips[0].pay);
+  assert.equal(earned.earnings.balance, earned.trips[0].pay);
+  assert.equal(earned.earnings.week.length, 7);
+  await appFails(409, drv, 'POST', '/earnings/withdraw'); // no bank account yet
+  await pool.query(`UPDATE drivers SET bank_account = 'HDFC ••••1111' WHERE id = 'DR-201'`);
+  assert.equal((await appOk(drv, 'POST', '/earnings/withdraw')).amount, earned.trips[0].pay);
+  await appFails(409, drv, 'POST', '/earnings/withdraw'); // nothing left
+
+  // Cancelling a wallet booking refunds it.
+  const second = await appOk(cust, 'POST', '/shipments', { ...booking, promo: null, express: false });
+  const before_ = (await appOk(cust, 'GET', '/wallet')).balance;
+  assert.equal((await appOk(cust, 'POST', `/shipments/${second.id}/cancel`)).status, 'Cancelled');
+  assert.equal((await appOk(cust, 'GET', '/wallet')).balance, before_ + second.price);
+
+  // Admin panel
+  const list = await ok(admin, 'GET', '/shipments?status=Delivered');
+  assert.ok(list.data.some((s) => s.id === order.id && s.driverName === 'Rajesh Kumar'));
+  assert.equal((await ok(admin, 'GET', `/shipments/${order.id}`)).messages.length, 2);
+  assert.ok((await ok(admin, 'GET', '/shipments/stats/summary')).deliveredToday >= 1);
+  await ok(dispatcher, 'GET', '/shipments');
+  const third = await appOk(cust, 'POST', '/shipments', { ...booking, promo: null, payment: 'Cash' });
+  await fails(409, admin, 'PATCH', `/shipments/${third.id}/status`, { status: 'Picked Up' }); // no driver
+  await ok(dispatcher, 'PATCH', `/shipments/${third.id}/assign`, { driverId: 'DR-203' });
+  await fails(409, admin, 'PATCH', `/shipments/${third.id}/assign`, { driverId: 'DR-207' }); // suspended
+  assert.equal((await ok(admin, 'PATCH', `/shipments/${third.id}/status`, { status: 'Out for Delivery' })).status, 'Out for Delivery');
+  assert.equal((await ok(admin, 'PATCH', `/shipments/${third.id}/status`, { status: 'Cancelled', reason: 'Address not found' })).status, 'Cancelled');
+
+  const payout = (await ok(accountant, 'GET', '/payouts')).data[0];
+  assert.equal(payout.status, 'Processing');
+  assert.equal((await ok(accountant, 'PATCH', `/payouts/${payout.id}`, { status: 'Paid' })).status, 'Paid');
+
+  const customer = (await ok(admin, 'GET', '/customers?search=9000000002')).data[0];
+  assert.equal(customer.shipments, 3);
+  await ok(admin, 'POST', `/customers/${customer.id}/wallet`, { amount: 50, note: 'Goodwill' });
+  await ok(admin, 'PATCH', `/customers/${customer.id}`, { status: 'Blocked' });
+  await appFails(401, cust, 'GET', '/me'); // signed out
+  await appFails(403, null, 'POST', '/auth/otp', { phone: '9000000002', role: 'customer' });
+
+  await appOk(drv, 'POST', '/auth/logout');
+  await appFails(401, drv, 'GET', '/me');
+
+  // Demo data loads into a database that has no other customers.
+  await pool.query('TRUNCATE customers CASCADE');
+  const { seedApp } = await import('../scripts/seed-app.js');
+  assert.equal(await seedApp(), true);
+  assert.equal(await seedApp(), false);
+  const arjun = await signIn('9876543210', 'customer');
+  const mine = await appOk(arjun, 'GET', '/shipments');
+  assert.equal(mine.data.length, 6);
+  assert.equal((await appOk(arjun, 'GET', '/wallet')).balance, 2450);
+  const rajesh = await signIn('9820011223', 'driver');
+  assert.ok((await appOk(rajesh, 'GET', '/earnings')).earnings.week.some((d) => d.amount > 0));
 });

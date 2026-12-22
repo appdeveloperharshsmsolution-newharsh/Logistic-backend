@@ -3,7 +3,7 @@ import { forbidden, HttpError } from '../lib/errors.js';
 import { hashToken } from '../lib/tokens.js';
 
 export const COOKIE = 'fleetflow_session';
-export const MODULES = ['Dashboard', 'Vehicles', 'Drivers', 'Trips', 'Dispatch', 'Routes', 'Tracking', 'Fuel', 'Maintenance', 'Expenses', 'Invoices', 'Payments', 'Reports', 'Users', 'Settings'];
+export const MODULES = ['Dashboard', 'Vehicles', 'Drivers', 'Trips', 'Dispatch', 'Routes', 'Tracking', 'Fuel', 'Maintenance', 'Expenses', 'Invoices', 'Payments', 'Reports', 'Users', 'Settings', 'Shipments'];
 export const ACTIONS = ['view', 'create', 'edit', 'delete'];
 
 function readToken(req) {

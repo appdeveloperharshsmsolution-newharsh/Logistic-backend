@@ -3,6 +3,7 @@ import { config } from './config.js';
 import { pool } from './db.js';
 import { startJobs } from './jobs.js';
 import { seed } from '../scripts/seed.js';
+import { seedApp } from '../scripts/seed-app.js';
 
 try {
   await pool.query('SELECT 1 FROM settings LIMIT 1');
@@ -12,7 +13,10 @@ try {
   process.exit(1);
 }
 
-if (config.demoData && (await seed())) console.log('Demo data loaded (DEMO_DATA=true)');
+if (config.demoData) {
+  if (await seed()) console.log('Demo data loaded (DEMO_DATA=true)');
+  if (await seedApp()) console.log('Mobile app demo data loaded (DEMO_DATA=true)');
+}
 
 const jobs = startJobs();
 const server = app.listen(config.port, (err) => {
